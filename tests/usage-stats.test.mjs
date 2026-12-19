@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import plugin from '../lib/index.js'
 
 // The Host half is plain ESM with no runtime dependencies. These tests drive it through
@@ -14,11 +15,11 @@ function ev(seq, type, time, data) {
   return { seq, type, time, data }
 }
 
-function msg(time, { provider, model, outputTokens, inputTokens = 0, cacheReadTokens = 0, stream = [] }) {
+function msg(time, { provider, model, outputTokens, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, stream = [] }) {
   return {
     turn: 1,
     step: 1,
-    usage: { inputTokens, outputTokens, cacheReadTokens },
+    usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens },
     stream,
     message: {
       role: 'assistant',
@@ -28,7 +29,7 @@ function msg(time, { provider, model, outputTokens, inputTokens = 0, cacheReadTo
   }
 }
 
-function createHarness(sessions) {
+function createHarness(sessions, options = {}) {
   const routes = new Map()
   const listeners = new Map()
   const sessionQuery = {
@@ -55,6 +56,7 @@ function createHarness(sessions) {
       if (key === 'sessionQuery') {
         return sessionQuery
       }
+      if (key === 'storage') return options.storage
       // Deliberately no sessionProjections / sessions service: DSH 0.3+ compatibility
       // must come from the durable events themselves.
       return undefined
@@ -99,7 +101,57 @@ function createHarness(sessions) {
     for (const fn of listeners.get('session/event') || []) fn({ id }, event)
   }
 
-  return { snapshot, waitFor, emit }
+  async function request(method, path, bodyObject) {
+    const route = routes.get(path)
+    assert.ok(route, 'missing route ' + path)
+    let body = ''
+    let finish
+    const finished = new Promise((resolve) => { finish = resolve })
+    const res = {
+      statusCode: 0,
+      setHeader() {},
+      end(chunk) { body += chunk === undefined ? '' : chunk; finish() },
+    }
+    const req = new EventEmitter()
+    req.method = method
+    const handlerResult = route.handler(req, res)
+    if (method === 'POST') {
+      // The async handler awaits priceReady before readBody attaches its listeners.
+      await new Promise((resolve) => setImmediate(resolve))
+      const raw = JSON.stringify(bodyObject === undefined ? {} : bodyObject)
+      req.emit('data', Buffer.from(raw))
+      req.emit('end')
+    }
+    await handlerResult
+    await finished
+    return { statusCode: res.statusCode, body: body === '' ? null : JSON.parse(body) }
+  }
+
+  return { snapshot, waitFor, emit, request }
+}
+
+function createFakeStorage() {
+  const units = new Map()
+  const storage = {
+    backend: {
+      get(name) {
+        if (name !== 'json') return undefined
+        return {
+          kv: {
+            async open(definition) {
+              if (!units.has(definition.name)) units.set(definition.name, {})
+              return {
+                async loadAll() { return { global: structuredClone(units.get(definition.name)) } },
+                async setGlobal(value) { units.set(definition.name, structuredClone(value)) },
+                async close() {},
+              }
+            },
+          },
+        }
+      },
+    },
+  }
+  return { storage, units }
 }
 
 function workBuddyTurnOne() {
@@ -263,4 +315,145 @@ test('DSH 0.3 fallback: folds TTFT, decode speed and tool wall time from durable
   near(speedOf(afterDayModel), 150 / 0.78)
   // qwen4 was not touched by the live update.
   near(speedOf(afterVendor.get('qwen4')), 50 / 0.8)
+})
+
+test('market-cost estimate: per-model rates, peak/off-peak buckets, unpriced calls and hot overrides', async () => {
+  // Monday 2026-12-21 in Beijing: 10:00 is peak, 12:00 is off-peak. 2026-12-19 (test run day) is Saturday.
+  const peakAt = Date.parse('2026-12-21T02:00:00Z')
+  const offAt = Date.parse('2026-12-21T04:00:00Z')
+  const events = [
+    ev(1, 'assistant/message', peakAt, msg(peakAt, { provider: 'workbuddy', model: 'deepseek-v4.1-flash', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })),
+    ev(2, 'assistant/message', offAt, msg(offAt, { provider: 'workbuddy', model: 'deepseek-v4.1-flash', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })),
+    ev(3, 'assistant/message', peakAt + 1000, msg(peakAt + 1000, { provider: 'workbuddy', model: 'glm-5.4', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })),
+    ev(4, 'assistant/message', peakAt + 2000, msg(peakAt + 2000, { provider: 'workbuddy', model: 'mimo-v2.6-pro', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })),
+    ev(5, 'assistant/message', peakAt + 3000, msg(peakAt + 3000, { provider: 'qwenwork', model: 'qwen3.8-max-preview', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })),
+    ev(6, 'assistant/message', peakAt + 4000, msg(peakAt + 4000, { provider: 'qwenwork', model: 'flash', inputTokens: 1000, cacheReadTokens: 2000, outputTokens: 3000 })),
+  ]
+  const h = createHarness(new Map([['cost-test', { events }]]))
+  const baseline = await h.waitFor((s) => s.scan.done && s.totals.calls === 6, 'cost baseline')
+
+  assert.equal(baseline.pricing.loaded, true)
+  assert.equal(baseline.pricing.currency, 'CNY')
+  assert.equal(baseline.pricing.verifiedAt, '2026-12-19')
+  assert.equal(baseline.pricing.rules['workbuddy/deepseek-v4.1-flash'].priceKey, 'builtin:deepseek-v4.1-flash')
+  assert.equal(baseline.pricing.rules['workbuddy/deepseek-v4.1-flash'].isOverride, false)
+  assert.equal(baseline.pricing.rules['qwenwork/flash'].rates, null)
+
+  const day = baseline.byDay.find((d) => d.date === '2026-12-21')
+  assert.ok(day, 'Monday bucket present')
+  const modelOf = (key) => day.byModel.find((m) => m.modelKey === key)
+  const vendorOf = (id) => day.byVendor.find((v) => v.vendorId === id)
+  near(modelOf('workbuddy/deepseek-v4.1-flash').cost.peak, 10.04)
+  near(modelOf('workbuddy/deepseek-v4.1-flash').cost.offPeak, 5.02)
+  near(modelOf('workbuddy/deepseek-v4.1-flash').cost.total, 15.06)
+  near(modelOf('workbuddy/glm-5.4').cost.flat, 38)
+  near(modelOf('workbuddy/mimo-v2.6-pro').cost.flat, 9.025)
+  near(modelOf('qwenwork/qwen3.8-max-preview').cost.flat, 49.5)
+  assert.equal(modelOf('workbuddy/glm-5.4').cost.peak, 0, 'flat vendors are not artificially split into DeepSeek peak hours')
+  assert.equal(modelOf('qwenwork/flash').cost.total, 0)
+  assert.equal(modelOf('qwenwork/flash').cost.unpricedCalls, 1)
+
+  near(vendorOf('workbuddy').cost.total, 62.085)
+  near(vendorOf('workbuddy').cost.peak, 10.04)
+  near(vendorOf('workbuddy').cost.offPeak, 5.02)
+  near(vendorOf('workbuddy').cost.flat, 47.025)
+  near(vendorOf('qwenwork').cost.total, 49.5)
+  assert.equal(vendorOf('qwenwork').cost.unpricedCalls, 1)
+  near(day.cost.total, 111.585)
+  near(baseline.totals.cost.total, 111.585)
+  assert.equal(baseline.totals.cost.unpricedCalls, 1)
+
+  // Hot edit a built-in rule: response snapshot is already recalculated, without rescanning or restart.
+  const edited = await h.request('POST', '/api/usage-vendor-stats/prices', {
+    priceKey: 'builtin:deepseek-v4.1-flash',
+    price: {
+      timeOfUse: true,
+      rates: { peak: { cacheHit: 0.1, cacheMiss: 1, output: 2, cacheWrite: 1 }, offPeak: { cacheHit: 0.05, cacheMiss: 0.5, output: 1, cacheWrite: 0.5 } },
+    },
+  })
+  assert.equal(edited.statusCode, 200)
+  assert.equal(edited.body.ok, true)
+  assert.equal(typeof edited.body.updatedAt, 'number')
+  const afterEdit = edited.body.snapshot
+  assert.equal(afterEdit.pricing.rules['workbuddy/deepseek-v4.1-flash'].isOverride, true)
+  const editedDay = afterEdit.byDay.find((d) => d.date === '2026-12-21')
+  const editedModel = editedDay.byModel.find((m) => m.modelKey === 'workbuddy/deepseek-v4.1-flash')
+  near(editedModel.cost.peak, 3.1)
+  near(editedModel.cost.offPeak, 1.55)
+  near(editedModel.cost.total, 4.65)
+  // Only the DeepSeek estimate changed; GLM/MiMo/Qwen and raw token counts did not.
+  near(editedDay.byModel.find((m) => m.modelKey === 'workbuddy/glm-5.4').cost.flat, 38)
+  near(editedDay.cost.total, 101.175)
+  assert.equal(editedModel.input, 2_000_000)
+  // GET after POST sees the same hot state (this is what the 20-second poller receives).
+  const polled = await h.request('GET', '/api/usage-vendor-stats')
+  assert.equal(polled.statusCode, 200)
+  near(polled.body.byDay.find((d) => d.date === '2026-12-21').cost.total, 101.175)
+
+  // Price a previously unknown model, then reset it back to unpriced.
+  const custom = await h.request('POST', '/api/usage-vendor-stats/prices', {
+    priceKey: 'custom:qwenwork/flash',
+    price: { timeOfUse: false, rates: { flat: { cacheHit: 0.1, cacheMiss: 2, output: 4, cacheWrite: 2 } } },
+  })
+  assert.equal(custom.body.ok, true)
+  const customDay = custom.body.snapshot.byDay.find((d) => d.date === '2026-12-21')
+  near(customDay.byModel.find((m) => m.modelKey === 'qwenwork/flash').cost.flat, 0.0142)
+  assert.equal(customDay.cost.unpricedCalls, 0)
+  near(customDay.cost.total, 101.1892)
+  assert.equal(custom.body.snapshot.pricing.rules['qwenwork/flash'].isOverride, true)
+
+  const reset = await h.request('POST', '/api/usage-vendor-stats/prices', { priceKey: 'custom:qwenwork/flash', reset: true })
+  assert.equal(reset.body.ok, true)
+  assert.equal(reset.body.snapshot.pricing.rules['qwenwork/flash'].rates, null)
+  assert.equal(reset.body.snapshot.byDay.find((d) => d.date === '2026-12-21').cost.unpricedCalls, 1)
+
+  const resetBuiltin = await h.request('POST', '/api/usage-vendor-stats/prices', { priceKey: 'builtin:deepseek-v4.1-flash', reset: true })
+  assert.equal(resetBuiltin.body.ok, true)
+  near(resetBuiltin.body.snapshot.byDay.find((d) => d.date === '2026-12-21').cost.total, 111.585)
+
+  // Malformed prices are rejected and leave the active estimate untouched.
+  for (const bad of [
+    { priceKey: 'custom:qwenwork/flash', price: { timeOfUse: false, rates: { flat: { cacheHit: -1, cacheMiss: 1, output: 1 } } } },
+    { priceKey: 'builtin:not-a-real-rule', price: { timeOfUse: false, rates: { flat: { cacheHit: 0, cacheMiss: 1, output: 1 } } } },
+    { priceKey: 'oops', reset: true },
+  ]) {
+    const response = await h.request('POST', '/api/usage-vendor-stats/prices', bad)
+    assert.equal(response.statusCode, 400, JSON.stringify(bad))
+    assert.equal(response.body.ok, false)
+  }
+  const afterBad = await h.request('GET', '/api/usage-vendor-stats')
+  near(afterBad.body.byDay.find((d) => d.date === '2026-12-21').cost.total, 111.585)
+})
+
+test('runtime price overrides persist in KV and are active on the next Host start', async () => {
+  const fake = createFakeStorage()
+  const peakAt = Date.parse('2026-12-21T02:00:00Z')
+  const events = [ev(1, 'assistant/message', peakAt, msg(peakAt, { provider: 'workbuddy', model: 'mimo-v2.6-pro', inputTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 }))]
+  async function ready(harness) {
+    for (let i = 0; i < 200; i++) {
+      const response = await harness.request('GET', '/api/usage-vendor-stats')
+      if (response.statusCode === 200 && response.body.scan.done && response.body.totals.calls === 1) return response.body
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    assert.fail('Host did not finish baseline')
+  }
+  const first = createHarness(new Map([['persist-1', { events: events.slice() }]]), { storage: fake.storage })
+  const before = await ready(first)
+  near(before.byDay[0].byModel[0].cost.flat, 9.025)
+  const saved = await first.request('POST', '/api/usage-vendor-stats/prices', {
+    priceKey: 'builtin:mimo-v2.6-pro',
+    price: { timeOfUse: false, rates: { flat: { cacheHit: 0.5, cacheMiss: 1, output: 2, cacheWrite: 0 } } },
+  })
+  assert.equal(saved.body.ok, true)
+  near(saved.body.snapshot.byDay[0].cost.total, 3.5)
+  const stored = fake.units.get('usage_vendor_stats_prices')
+  assert.equal(stored.version, 1)
+  assert.equal(stored.updatedAt, saved.body.updatedAt)
+  assert.equal(stored.overrides['builtin:mimo-v2.6-pro'].rates.flat.output, 2)
+
+  // A fresh Host instance (restart simulation) reads the override before serving the snapshot.
+  const second = createHarness(new Map([['persist-2', { events: events.slice() }]]), { storage: fake.storage })
+  const restored = await ready(second)
+  assert.equal(restored.pricing.rules['workbuddy/mimo-v2.6-pro'].isOverride, true)
+  near(restored.byDay[0].byModel[0].cost.flat, 3.5)
 })

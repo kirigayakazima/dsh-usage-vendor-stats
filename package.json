@@ -1,7 +1,7 @@
 {
   "name": "dsh-usage-vendor-stats",
-  "version": "0.2.2",
-  "description": "DeepSeek Harness 用量统计插件：按厂商(订阅/官方API)×KPI(token/缓存/输出/推理)聚合，统计 TTFT 与 tok/s 生成速度，GitHub 风格日历热力图 + 日/月/厂商统计看板",
+  "version": "0.3.0",
+  "description": "DeepSeek Harness 用量统计插件：按厂商与模型聚合 token、TTFT、tok/s，并按公开 API 市价估算费用（支持缓存命中/未命中分项与峰谷时段、运行时热更新价目），带日历热力图与日/月/厂商看板",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -16,6 +16,7 @@
   "files": [
     "lib/index.js",
     "lib/client.js",
+    "lib/pricing.js",
     "cordis.patch.yml"
   ],
   "scripts": {
@@ -43,6 +44,9 @@
     "vendor",
     "provider",
     "tokens",
+    "cost",
+    "pricing",
+    "peak-off-peak",
     "heatmap",
     "dashboard"
   ],

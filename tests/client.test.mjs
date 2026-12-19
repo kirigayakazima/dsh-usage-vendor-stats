@@ -3,13 +3,15 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
+const near = (actual, expected, eps = 1e-9) => assert.ok(Math.abs(actual - expected) <= eps, `${actual} ≉ ${expected}`)
+
 // The browser half is a window.__ModuleLoader__ factory, not an ES module. Evaluate the
 // real file with a tiny loader shim and expose its pure helpers for focused assertions.
 function loadClientInternals() {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   const marker = 'return module.exports;'
   assert.ok(source.includes(marker), 'factory return marker moved; update client test harness')
-  const instrumented = source.replace(marker, 'Object.assign(module.exports, { __test: { tokSpeed, fmtTokSpeed, fmtCompact, rangeAgg } }); ' + marker)
+  const instrumented = source.replace(marker, 'Object.assign(module.exports, { __test: { tokSpeed, fmtTokSpeed, fmtCompact, rangeAgg, emptyCost, addCost, fmtCny, fmtCostPart } }); ' + marker)
   let definition = null
   const window = { __ModuleLoader__: { load(value) { definition = value } } }
   runInNewContext(instrumented, { window, console })
@@ -51,8 +53,9 @@ test('rangeAgg keeps day-level decode breakdowns intact for per-vendor/model tok
     byDay: [{
       date: key, turns: 1, calls: 1,
       tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-      byVendor: [{ vendorId: 'workbuddy', turns: 0, calls: 1, decodeMs: 500, decodeTokens: 80 }],
-      byModel: [{ modelKey: 'workbuddy/deepseek-v4.1-flash', calls: 1, decodeMs: 500, decodeTokens: 80 }],
+      cost: { total: 1.25, peak: 0, offPeak: 1.25, flat: 0, unpricedCalls: 0 },
+      byVendor: [{ vendorId: 'workbuddy', turns: 0, calls: 1, decodeMs: 500, decodeTokens: 80, cost: { total: 1.25, peak: 0, offPeak: 1.25, flat: 0, unpricedCalls: 0 } }],
+      byModel: [{ modelKey: 'workbuddy/deepseek-v4.1-flash', calls: 1, decodeMs: 500, decodeTokens: 80, cost: { total: 1.25, peak: 0, offPeak: 1.25, flat: 0, unpricedCalls: 0 } }],
     }],
   }
   const scoped = rangeAgg(stats, 'today')
@@ -60,6 +63,9 @@ test('rangeAgg keeps day-level decode breakdowns intact for per-vendor/model tok
   assert.equal(scoped.byDay[0].byVendor[0].decodeTokens, 80)
   assert.equal(scoped.byDay[0].byVendor[0].decodeMs, 500)
   assert.equal(scoped.byDay[0].byModel[0].decodeTokens, 80)
+  assert.equal(scoped.totals.cost.total, 1.25)
+  assert.equal(scoped.totals.cost.offPeak, 1.25)
+  assert.equal(scoped.byDay[0].byVendor[0].cost.total, 1.25)
 })
 
 test('client bundle carries the new tok/s displays', () => {
@@ -70,4 +76,36 @@ test('client bundle carries the new tok/s displays', () => {
   assert.match(source, /class.*uv-tbl-scroll uv-vendor-table/s)
   // Vendor row has the added speed cell between hit rate and cost.
   assert.match(source, /rateOf\(v\.input, v\.cacheRead\)\.toFixed\(1\) \+ '%'\),\s+React\.createElement\('div', \{ className: 'uv-num' \}, fmtTokSpeed\(v\.decodeTokens \|\| 0, v\.decodeMs \|\| 0\)\)/)
+})
+
+test('cost helpers aggregate without mutating snapshots and render unpriced rows distinctly', () => {
+  const { emptyCost, addCost, fmtCny, fmtCostPart } = loadClientInternals()
+  const a = { total: 10.04, peak: 10.04, offPeak: 0, flat: 0, unpricedCalls: 0 }
+  const b = { total: 9.025, peak: 0, offPeak: 0, flat: 9.025, unpricedCalls: 0 }
+  const sum = emptyCost()
+  addCost(sum, a); addCost(sum, b)
+  near(sum.total, 19.065)
+  assert.equal(sum.peak, 10.04)
+  assert.equal(sum.offPeak, 0)
+  assert.equal(sum.flat, 9.025)
+  assert.equal(sum.unpricedCalls, 0)
+  assert.equal(a.total, 10.04)
+  assert.equal(fmtCny(0), '¥0.00')
+  assert.equal(fmtCny(30.369323), '¥30.37')
+  assert.equal(fmtCny(0.00625), '¥0.0063')
+  assert.equal(fmtCny(NaN), '—')
+  assert.equal(fmtCostPart(a, 'peak'), '¥10.04')
+  assert.equal(fmtCostPart({ ...emptyCost(), unpricedCalls: 3 }, 'total'), '—')
+  assert.equal(fmtCostPart({ total: 0.2, flat: 0.2, unpricedCalls: 3 }, 'flat'), '¥0.20')
+})
+
+test('client carries market-cost cards, per-model breakdown and hot-update editor', () => {
+  const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  for (const text of ['市价估算', '高峰时段费用', '闲时时段费用', '标准价费用', '市价估算规则（运行时可改，无需重启）', '保存并立即生效', '恢复默认价', '未定价调用']) {
+    assert.ok(source.includes(text), 'missing UI text: ' + text)
+  }
+  assert.match(source, /fetch\('\/api\/usage-vendor-stats\/prices'/)
+  assert.ok(!source.includes('vendorCost('), 'legacy vendor-flat cost should no longer drive the dashboard')
+  // Vendor row has peak / off-peak / flat / total market-cost cells after tok/s.
+  assert.match(source, /fmtTokSpeed\(v\.decodeTokens \|\| 0, v\.decodeMs \|\| 0\)\),\s+React\.createElement\('div', \{ className: 'uv-num' \}, fmtCostPart\(cost, 'peak'\)\),\s+React\.createElement\('div', \{ className: 'uv-num' \}, fmtCostPart\(cost, 'offPeak'\)\),\s+React\.createElement\('div', \{ className: 'uv-num' \}, fmtCostPart\(cost, 'flat'\)\)/)
 })
