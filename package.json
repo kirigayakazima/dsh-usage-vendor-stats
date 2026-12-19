@@ -1,7 +1,7 @@
 {
   "name": "dsh-usage-vendor-stats",
-  "version": "0.2.1",
-  "description": "DeepSeek Harness 用量统计插件：按厂商(订阅/官方API)×KPI(token/缓存/输出)聚合，GitHub 风格日历热力图 + 日/月/厂商统计看板",
+  "version": "0.2.2",
+  "description": "DeepSeek Harness 用量统计插件：按厂商(订阅/官方API)×KPI(token/缓存/输出/推理)聚合，统计 TTFT 与 tok/s 生成速度，GitHub 风格日历热力图 + 日/月/厂商统计看板",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -18,6 +18,9 @@
     "lib/client.js",
     "cordis.patch.yml"
   ],
+  "scripts": {
+    "test": "node --test"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

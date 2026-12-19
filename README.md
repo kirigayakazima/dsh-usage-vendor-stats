@@ -23,7 +23,8 @@ DeepSeek Harness usage statistics plugin: aggregates API usage **by vendor (subs
 - **Time presets**: today / 7d / 14d / 30d / 90d / all.
 - **Cost estimation**: set a per-million-token unit price per vendor to see an estimated fee column.
 - **CSV export**: export daily / monthly / vendor tables to CSV.
-- **Health / performance cards**: average TTFT (time to first token), generation speed (t/s), peak context size, request error rate, and total model / tool wall time, aggregated from DSH's `sessionStats` projection.
+- **Health / performance cards**: average TTFT (time to first token), generation speed (`tok/s`), peak context size, request error rate, and total model / tool wall time. On DSH 0.3+ the Host folds durable events directly with the same boundaries as DSH's `sessionStats` projection, instead of calling the removed `sessionProjections.restore()` API.
+- **Per-vendor / per-model `tok/s`**: the vendor KPI table and vendor management cards show generation speed for the selected time range; expand a vendor to see each model's `tok/s`; vendor CSV export includes the speed column. Speed = provider-reported output tokens ÷ decode wall time after the first token (the DSH `decodeTokens / decodeMs` definition), so it is not diluted by TTFT or tool time. Rows without a recorded first token / usage show `—`.
 - Range switching, animations, light/dark theme adaptation.
 
 ### Screenshots
@@ -82,6 +83,7 @@ Refresh the page after install — no manual config, no restart.
 
 - Editing `lib/index.js` / `lib/client.js` takes effect after a page refresh (client bundle loads with the page); host-half changes require a DSH restart.
 - The plugin has no third-party runtime dependencies: the host half uses only Cordis services, the client half only React (provided by the module table).
+- `node --test` (or `npm test`) runs the dependency-free Host fold and Client helper tests in `tests/`.
 
 ### License
 
@@ -108,7 +110,8 @@ DeepSeek Harness 用量统计插件：**按厂商（订阅 / 官方 API）× KPI
 - **时间预设**：今天 / 7 天 / 14 天 / 30 天 / 90 天 / 全部
 - **费用估算**：为每个厂商设置每百万 token 单价，即可看到折算的预估费用列
 - **CSV 导出**：每日 / 每月 / 厂商表格均可导出 CSV
-- **健康度/性能卡片**：平均首字延迟（TTFT）、生成速度（t/s）、峰值 Context、请求错误率、模型/工具总耗时，聚合自 DSH 的 `sessionStats` 投影
+- **健康度/性能卡片**：平均首字延迟（TTFT）、生成速度（`tok/s`）、峰值 Context、请求错误率、模型/工具总耗时。DSH 0.3+ 已移除 `sessionProjections.restore()`，Host 现在直接按 DSH `sessionStats` 的同一口径折叠持久化事件，不再依赖该旧接口
+- **按厂商 / 按模型的 `tok/s` 显示**：厂商 KPI 表和厂商管理卡片显示当前时间范围的生成速度；展开厂商可看每个模型的 `tok/s`；厂商 CSV 导出也带速度列。速度 = 提供方上报的输出 token ÷ 首 token 之后的解码墙钟时间（即 DSH 的 `decodeTokens / decodeMs` 口径），不含 TTFT 与工具耗时；没有首 token / usage 记录的行显示 `—`
 - 时间范围切换、动画、亮暗主题自适应
 
 ### 截图
@@ -123,6 +126,7 @@ DeepSeek Harness 用量统计插件：**按厂商（订阅 / 官方 API）× KPI
 - Token 统计口径（与 DSH 一致）：`inputTokens` 为未命中输入，`cacheReadTokens` 为缓存命中输入，`outputTokens` 为输出，`reasoningTokens` 为推理，`cacheWriteTokens` 为缓存写入
 - 缓存命中率 = 命中 /（命中 + 未命中输入）× 100%
 - 插件激活时自动回填全部历史会话；插件卸载 / 重启后数据不丢
+- 生成速度 `tok/s` 与 TTFT 由 `step/start`、`assistant/attempt`、`assistant/message`、`tool/call`、`tool/result`、`step/end` 事件本地折叠；跨 step 的失败尝试不计入，同一 step 内重试前的首 token 时间按 DSH 投影口径保留
 
 ### 安装
 
@@ -167,6 +171,7 @@ dsh plugin --profile web add "github:kirigayakazima/dsh-usage-vendor-stats"
 
 - 修改 `lib/index.js` / `lib/client.js` 后刷新页面即生效（client bundle 随页面加载）；host 半改动通过重启 DSH 生效
 - 插件包无第三方运行时依赖：host 半只使用 Cordis 服务，client 半只使用 react（模块表提供）
+- `node --test`（或 `npm test`）运行 `tests/` 下零依赖的 Host 折叠与 Client 辅助函数测试
 
 ### License
 
