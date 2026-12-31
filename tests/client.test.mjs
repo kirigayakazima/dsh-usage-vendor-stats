@@ -26,7 +26,7 @@ function loadClientInternals() {
 test('client exposes the DSH client module contract', () => {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.match(source, /window\.__ModuleLoader__\.load\(/)
-  assert.match(source, /exports\.inject = \['timer'\]/)
+  assert.match(source, /exports\.inject = \['std:timer'\]/)
   assert.match(source, /exports\.apply = \(ctx\) =>/)
 })
 

@@ -127,7 +127,15 @@ function createHarness(sessions, options = {}) {
     return { statusCode: res.statusCode, body: body === '' ? null : JSON.parse(body) }
   }
 
-  return { snapshot, waitFor, emit, request }
+  function finish(payload) {
+    const fns = listeners.get('agent/request-finish') || []
+    let nextCalls = 0
+    let result
+    for (const fn of fns) result = fn(payload, () => { nextCalls += 1; return 'next-result' })
+    return { result, nextCalls }
+  }
+
+  return { snapshot, waitFor, emit, request, finish }
 }
 
 function createFakeStorage() {
@@ -456,4 +464,21 @@ test('runtime price overrides persist in KV and are active on the next Host star
   const restored = await ready(second)
   assert.equal(restored.pricing.rules['workbuddy/mimo-v2.6-pro'].isOverride, true)
   near(restored.byDay[0].byModel[0].cost.flat, 3.5)
+})
+
+test('agent/request-finish counts only failed attempts and reads the provider from config', async () => {
+  const h = createHarness(new Map())
+  // Success must pass through without inflating the error counters.
+  const ok = h.finish({ reason: { kind: 'success' }, config: { provider: 'workbuddy' } })
+  assert.equal(ok.result, 'next-result')
+  assert.equal(ok.nextCalls, 1)
+  assert.equal(h.snapshot().health.errors, 0)
+
+  const failed = h.finish({ reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } }, config: { provider: 'workbuddy' } })
+  assert.equal(failed.result, 'next-result')
+  assert.equal(failed.nextCalls, 1)
+  h.finish({ reason: { kind: 'aborted' }, config: { provider: 'deepseek' } })
+  const health = h.snapshot().health
+  assert.equal(health.errors, 2)
+  assert.deepEqual(health.errorsByVendor, [{ vendorId: 'workbuddy', errors: 1 }, { vendorId: 'deepseek', errors: 1 }])
 })
