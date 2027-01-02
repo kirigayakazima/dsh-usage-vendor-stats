@@ -27,6 +27,7 @@ DeepSeek Harness usage statistics plugin: aggregates API usage **by vendor (subs
 - **Health / performance cards**: average TTFT (time to first token), generation speed (`tok/s`), peak context size, request error rate, and total model / tool wall time. On DSH 0.3+ the Host folds durable events directly with the same boundaries as DSH's `sessionStats` projection, instead of calling the removed `sessionProjections.restore()` API.
 - **Per-vendor / per-model `tok/s`**: the vendor KPI table and vendor management cards show generation speed for the selected time range; expand a vendor to see each model's `tok/s`; vendor CSV export includes the speed column. Speed = provider-reported output tokens ÷ decode wall time after the first token (the DSH `decodeTokens / decodeMs` definition), so it is not diluted by TTFT or tool time. Rows without a recorded first token / usage show `—`.
 - Range switching, animations, light/dark theme adaptation.
+- **Sortable model speed ranking**: a dedicated ranking panel rolls up each provider × model in the selected time range and shows calls, average TTFT, and generation speed. Switch between **TTFT ↑** (fastest first-token first) and **Speed ↓** (fastest `tok/s` first); rows missing the active metric sort last. TTFT needs a streamed first token, and `tok/s` additionally needs reported output tokens.
 
 ### Screenshots
 
@@ -142,6 +143,7 @@ DeepSeek Harness 用量统计插件：**按厂商（订阅 / 官方 API）× KPI
 - **健康度/性能卡片**：平均首字延迟（TTFT）、生成速度（`tok/s`）、峰值 Context、请求错误率、模型/工具总耗时。DSH 0.3+ 已移除 `sessionProjections.restore()`，Host 现在直接按 DSH `sessionStats` 的同一口径折叠持久化事件，不再依赖该旧接口
 - **按厂商 / 按模型的 `tok/s` 显示**：厂商 KPI 表和厂商管理卡片显示当前时间范围的生成速度；展开厂商可看每个模型的 `tok/s`；厂商 CSV 导出也带速度列。速度 = 提供方上报的输出 token ÷ 首 token 之后的解码墙钟时间（即 DSH 的 `decodeTokens / decodeMs` 口径），不含 TTFT 与工具耗时；没有首 token / usage 记录的行显示 `—`
 - 时间范围切换、动画、亮暗主题自适应
+- **模型速度排行（可排序）**：按当前时间范围汇总每个供应商 × 模型的调用数、平均首字延迟（TTFT）与生成速度，可在 **按 TTFT ↑**（首字最快在前）和 **按速度 ↓**（`tok/s` 最高在前）之间切换；缺少当前排序指标的模型排在最后。TTFT 需要至少一次成功流式的首 token，`tok/s` 还需要提供方上报的输出 token 数
 
 ### 截图
 

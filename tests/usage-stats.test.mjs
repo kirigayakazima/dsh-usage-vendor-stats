@@ -257,6 +257,16 @@ test('DSH 0.3 fallback: folds TTFT, decode speed and tool wall time from durable
 
   const wb = snap.models.find((m) => m.key === 'workbuddy/deepseek-v4.1-flash')
   near(speedOf(wb), 100 / 0.28)
+  // Per-model TTFT samples back the sortable speed ranking; missing tokens yield no speed.
+  near(wb.avgTtftMs, 320)
+  near(wb.genTokensPerSec, 100 / 0.28)
+  assert.equal(wb.ttftSteps, 1)
+  const qwenModel = snap.models.find((m) => m.key === 'qwen4/Qwen-test')
+  near(qwenModel.avgTtftMs, 200)
+  near(qwenModel.genTokensPerSec, 50 / 0.8)
+  const mysteryModel = snap.models.find((m) => m.key === 'other/mystery')
+  assert.equal(mysteryModel.avgTtftMs, null)
+  assert.equal(mysteryModel.genTokensPerSec, null)
 
   // Per-day attribution is what powers the range-scoped vendor/model tok/s columns.
   assert.equal(snap.byDay.length, 1)
@@ -266,6 +276,11 @@ test('DSH 0.3 fallback: folds TTFT, decode speed and tool wall time from durable
   near(dayWb.decodeMs, 280)
   const dayModel = day.byModel.find((m) => m.modelKey === 'workbuddy/deepseek-v4.1-flash')
   near(speedOf(dayModel), 100 / 0.28)
+  near(dayModel.ttftMs, 320)
+  assert.equal(dayModel.ttftSteps, 1)
+  const dayQwenModel = day.byModel.find((m) => m.modelKey === 'qwen4/Qwen-test')
+  near(dayQwenModel.ttftMs, 200)
+  assert.equal(dayQwenModel.ttftSteps, 1)
   const dayQwen = day.byVendor.find((v) => v.vendorId === 'qwen4')
   near(speedOf(dayQwen), 50 / 0.8)
 
@@ -321,6 +336,13 @@ test('DSH 0.3 fallback: folds TTFT, decode speed and tool wall time from durable
   near(speedOf(afterDayWb), 150 / 0.78)
   const afterDayModel = after.byDay[0].byModel.find((m) => m.modelKey === 'workbuddy/deepseek-v4.1-flash')
   near(speedOf(afterDayModel), 150 / 0.78)
+  const afterWbModel = after.models.find((m) => m.key === 'workbuddy/deepseek-v4.1-flash')
+  assert.equal(afterWbModel.ttftSteps, 2)
+  near(afterWbModel.avgTtftMs, (320 + 100) / 2)
+  near(afterWbModel.genTokensPerSec, 150 / 0.78)
+  near(afterDayModel.ttftMs, 420)
+  assert.equal(afterDayModel.ttftSteps, 2)
+  near(afterDayModel.ttftMs / afterDayModel.ttftSteps, 210)
   // qwen4 was not touched by the live update.
   near(speedOf(afterVendor.get('qwen4')), 50 / 0.8)
 })
