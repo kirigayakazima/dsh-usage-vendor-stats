@@ -11,7 +11,7 @@ function loadClientInternals() {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   const marker = 'return module.exports;'
   assert.ok(source.includes(marker), 'factory return marker moved; update client test harness')
-  const instrumented = source.replace(marker, 'Object.assign(module.exports, { __test: { tokSpeed, fmtTokSpeed, fmtCompact, rangeAgg, emptyCost, addCost, fmtCny, fmtCostPart } }); ' + marker)
+  const instrumented = source.replace(marker, 'Object.assign(module.exports, { __test: { tokSpeed, fmtTokSpeed, fmtCompact, rangeAgg, rankSpeedModels, emptyCost, addCost, fmtCny, fmtCostPart } }); ' + marker)
   let definition = null
   const window = { __ModuleLoader__: { load(value) { definition = value } } }
   runInNewContext(instrumented, { window, console })
@@ -26,7 +26,7 @@ function loadClientInternals() {
 test('client exposes the DSH client module contract', () => {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.match(source, /window\.__ModuleLoader__\.load\(/)
-  assert.match(source, /exports\.inject = \['timer'\]/)
+  assert.match(source, /exports\.inject = \['slots', 'std:timer'\]/)
   assert.match(source, /exports\.apply = \(ctx\) =>/)
 })
 
@@ -66,6 +66,38 @@ test('rangeAgg keeps day-level decode breakdowns intact for per-vendor/model tok
   assert.equal(scoped.totals.cost.total, 1.25)
   assert.equal(scoped.totals.cost.offPeak, 1.25)
   assert.equal(scoped.byDay[0].byVendor[0].cost.total, 1.25)
+})
+
+test('model speed ranking sorts by average TTFT ascending or tok/s descending and keeps missing metrics last', () => {
+  const { rankSpeedModels } = loadClientInternals()
+  const input = [
+    { key: 'p/slow-fast', provider: 'p', calls: 10, ttftMs: 900, ttftSteps: 3, decodeTokens: 60, decodeMs: 1000 },
+    { key: 'p/fast-slow', provider: 'p', calls: 20, ttftMs: 200, ttftSteps: 2, decodeTokens: 100, decodeMs: 1000 },
+    { key: 'p/ttft-only', provider: 'p', calls: 2, ttftMs: 100, ttftSteps: 2, decodeTokens: 0, decodeMs: 0 },
+    { key: 'p/speed-only', provider: 'p', calls: 5, ttftMs: 0, ttftSteps: 0, decodeTokens: 400, decodeMs: 1000 },
+    { key: 'p/no-data', provider: 'p', calls: 99, ttftMs: 0, ttftSteps: 0, decodeTokens: 0, decodeMs: 0 },
+  ]
+  const originalOrder = input.map((m) => m.key)
+  const byTtft = rankSpeedModels(input, 'ttft')
+  assert.deepEqual(Array.from(byTtft, (m) => m.key), ['p/ttft-only', 'p/fast-slow', 'p/slow-fast', 'p/speed-only'])
+  near(byTtft[1].avgTtftMs, 100)
+  near(byTtft[1].genTokensPerSec, 100)
+  assert.equal(byTtft[3].avgTtftMs, null)
+  const bySpeed = rankSpeedModels(input, 'speed')
+  assert.deepEqual(Array.from(bySpeed, (m) => m.key), ['p/speed-only', 'p/fast-slow', 'p/slow-fast', 'p/ttft-only'])
+  near(bySpeed[0].genTokensPerSec, 400)
+  assert.equal(bySpeed[3].genTokensPerSec, null)
+  // Same speed falls back to call count; no-data rows are never rendered and input is untouched.
+  const tied = rankSpeedModels([
+    { key: 'p/a', calls: 1, ttftMs: 100, ttftSteps: 1, decodeTokens: 50, decodeMs: 500 },
+    { key: 'p/b', calls: 4, ttftMs: 200, ttftSteps: 2, decodeTokens: 100, decodeMs: 1000 },
+  ], 'speed')
+  assert.deepEqual(Array.from(tied, (m) => m.key), ['p/b', 'p/a'])
+  assert.deepEqual(input.map((m) => m.key), originalOrder)
+  // Lifetime stats.models already carries precomputed averages from the Host; accept that shape too.
+  const legacy = rankSpeedModels([{ key: 'legacy/m', provider: 'legacy', model: 'm', calls: 3, avgTtftMs: 250, genTokensPerSec: 80 }], 'ttft')
+  assert.equal(legacy.length, 1)
+  assert.equal(legacy[0].genTokensPerSec, 80)
 })
 
 test('client bundle carries the new tok/s displays', () => {
